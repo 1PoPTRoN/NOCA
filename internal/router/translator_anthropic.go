@@ -614,6 +614,8 @@ type anthropicStreamState struct {
 
 func translateAnthropicStream(reader io.Reader, writer *io.PipeWriter) {
 	scanner := bufio.NewScanner(reader)
+	// The default limit is 64 KiB per line, and one event can be larger than that.
+	scanner.Buffer(nil, maxResponseBody)
 	defer func() { _ = writer.CloseWithError(scanner.Err()) }()
 	state := anthropicStreamState{writer: writer, msgID: "msg_stream"}
 	for scanner.Scan() {
@@ -621,12 +623,18 @@ func translateAnthropicStream(reader io.Reader, writer *io.PipeWriter) {
 	}
 }
 
+// cutSSEField returns the value of an SSE field. The space after the colon is optional.
+func cutSSEField(line, name string) (string, bool) {
+	value, ok := strings.CutPrefix(line, name+":")
+	return strings.TrimPrefix(value, " "), ok
+}
+
 func (s *anthropicStreamState) processLine(line string) {
-	if eventName, ok := strings.CutPrefix(line, "event: "); ok {
+	if eventName, ok := cutSSEField(line, "event"); ok {
 		s.currentEvent = eventName
 		return
 	}
-	rawData, ok := strings.CutPrefix(line, "data: ")
+	rawData, ok := cutSSEField(line, "data")
 	if !ok {
 		return
 	}

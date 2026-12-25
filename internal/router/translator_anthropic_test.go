@@ -567,6 +567,58 @@ func TestAnthropicTranslator_TranslateStream(t *testing.T) {
 	assertFinishReasonChunk(t, chunks)
 }
 
+func TestAnthropicTranslator_TranslateStream_AcceptsValidSSE(t *testing.T) {
+	spaced := anthropicTextResponseSSE()
+	longText := strings.Repeat("x", 70*1024)
+	cases := map[string]struct {
+		stream string
+		want   string
+	}{
+		"no space after colon": {strings.NewReplacer("event: ", "event:", "data: ", "data:").Replace(spaced), "Hello world"},
+		"CRLF line endings":    {strings.ReplaceAll(spaced, "\n", "\r\n"), "Hello world"},
+		"event over 64 KiB":    {strings.Replace(spaced, " world", longText, 1), "Hello" + longText},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := io.ReadAll((&AnthropicTranslator{}).TranslateStream(strings.NewReader(tc.stream)))
+			if err != nil {
+				t.Fatalf("read stream: %v", err)
+			}
+			if got := translatedStreamText(t, string(out)); got != tc.want {
+				t.Errorf("translated text has %d bytes, want %d", len(got), len(tc.want))
+			}
+			if !strings.HasSuffix(string(out), "data: [DONE]\n\n") {
+				t.Error("translated stream should end with [DONE]")
+			}
+		})
+	}
+}
+
+func translatedStreamText(t *testing.T, output string) string {
+	t.Helper()
+	var text strings.Builder
+	for _, event := range strings.Split(output, "\n\n") {
+		data := strings.TrimPrefix(event, "data: ")
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			t.Fatalf("invalid chunk JSON: %v", err)
+		}
+		for _, choice := range chunk.Choices {
+			text.WriteString(choice.Delta.Content)
+		}
+	}
+	return text.String()
+}
+
 func anthropicTextResponseSSE() string {
 	return strings.Join([]string{
 		"event: message_start",
